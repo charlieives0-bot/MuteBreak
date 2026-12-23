@@ -1,0 +1,9 @@
+{
+  "name": "Standby",
+  "short_name": "Standby",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#1c2a4a",
+  "theme_color": "#1c2a4a",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

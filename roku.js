@@ -1,85 +1,52 @@
-// ── Roku ECP (External Control Protocol) ───────────────────────────
-// Roku ECP runs on port 8060 over HTTP on the local network.
-// Browsers block cross-origin requests, but since we're hitting a local
-// IP (not https://api.spotify.com), CORS headers depend on Roku firmware.
-// Most modern Roku devices DO respond to ECP without CORS issues when
-// accessed from the same local network. If you hit CORS errors, see README.
+// Talks to the Roku over the home network (External Control Protocol, port 8060).
+//
+// Roku sends no CORS headers, so a page may send it a button press but may not
+// read the reply. `no-cors` asks for exactly that. It means a resolved request
+// proves only that something answered, so setup asks the person whether the TV
+// went quiet. There is also no "is it muted?" query: VolumeMute is a toggle.
+import { DEMO } from './store.js';
 
-export function getRokuIp() {
-  return localStorage.getItem('roku_ip') || '';
+const TIMEOUT_MS = 5000;
+
+export function cleanIp(text) {
+  const ip = text.trim().replace(/^https?:\/\//, '').replace(/[:/].*$/, '');
+  const p = ip.split('.').map(Number);
+  const valid = /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && p.every(n => n <= 255);
+  const home = p[0] === 10 || (p[0] === 192 && p[1] === 168) ||
+    (p[0] === 172 && p[1] >= 16 && p[1] <= 31);
+  return valid && home ? p.join('.') : null;
 }
 
-export function setRokuIp(ip) {
-  localStorage.setItem('roku_ip', ip.trim());
-}
-
-function rokuUrl(ip, path) {
-  // Normalise: strip trailing slash, ensure no double slashes
-  const base = `http://${ip.trim().replace(/\/$/, '')}:8060`;
-  return `${base}${path}`;
-}
-
-/**
- * Send an ECP keypress command.
- * Returns { ok: true } or throws with a descriptive message.
- */
-export async function sendKeypress(key) {
-  const ip = getRokuIp();
-  if (!ip) throw new Error('Roku IP not configured. Go to Setup.');
-
-  const url = rokuUrl(ip, `/keypress/${key}`);
-
-  let res;
+async function permissionDenied() {
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      // ECP expects no body for keypress
-      headers: { 'Content-Length': '0' },
+    return (await navigator.permissions.query({ name: 'local-network' })).state === 'denied';
+  } catch { return false; } // browser doesn't have this permission
+}
+
+// `patient` leaves time to answer the browser's permission prompt.
+export async function pressMute(ip, { patient = false } = {}) {
+  if (DEMO) return;
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), patient ? 60000 : TIMEOUT_MS);
+  try {
+    await fetch(`http://${ip}:8060/keypress/VolumeMute`, {
+      method: 'POST', mode: 'no-cors', cache: 'no-store', signal: stop.signal,
     });
-  } catch (err) {
-    // Detect HTTPS → HTTP mixed-content block (the browser throws a generic TypeError)
-    const isHttps = window.location.protocol === 'https:';
-    if (isHttps) {
-      const e = new Error(
-        `Mixed content blocked: this page is served over HTTPS but Roku uses HTTP. ` +
-        `In Chrome, click the lock icon in the address bar → Site settings → ` +
-        `Insecure content → Allow, then reload the page.`
-      );
-      e.isMixedContent = true;
-      throw e;
+  } catch {
+    if (await permissionDenied()) {
+      throw new Error('This browser is blocked from reaching your TV. Open the site settings next to the address bar, allow local network access, then reload.');
     }
-    throw new Error(
-      `Cannot reach Roku at ${ip}:8060. ` +
-      `Check the IP and make sure you're on the same network. (${err.message})`
-    );
-  }
-
-  if (!res.ok) {
-    throw new Error(`Roku ECP returned ${res.status} for keypress/${key}`);
-  }
-
-  return { ok: true };
+    if (stop.signal.aborted) throw new Error(`The TV at ${ip} didn't answer in time.`);
+    throw new Error(`Couldn't reach the TV at ${ip}. Check that it's on, on the same Wi-Fi, and still has that address.`);
+  } finally { clearTimeout(timer); }
 }
 
-export async function mute()   { return sendKeypress('VolumeMute'); }
-export async function unmute() { return sendKeypress('VolumeMute'); } // same toggle
-
-/**
- * Ping the Roku device info endpoint to verify connectivity.
- * Returns device info XML text or throws.
- */
-export async function pingRoku(ip) {
-  if (!ip) throw new Error('No IP provided');
-
-  const url = rokuUrl(ip, '/query/device-info');
-
-  let res;
-  try {
-    res = await fetch(url, { method: 'GET' });
-  } catch (err) {
-    throw new Error(`Cannot reach Roku at ${ip}:8060 — ${err.message}`);
-  }
-
-  if (!res.ok) throw new Error(`Roku returned ${res.status}`);
-  return res.text();
+// Reaching a plain-http TV from this https page only works in Chromium browsers.
+export function browserProblem() {
+  if (DEMO || location.protocol !== 'https:') return '';
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  if (ios) return "iPhone and iPad browsers don't let a website reach your TV. Open Standby in Chrome on a computer or Android phone.";
+  if (!/Chrome\/|Chromium\//.test(ua)) return "This browser may not let a website reach your TV. Chrome or Edge is the safe choice.";
+  return '';
 }

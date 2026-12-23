@@ -1,509 +1,303 @@
-import {
-  startSpotifyAuth,
-  handleSpotifyCallback,
-  isSpotifyConnected,
-  clearSpotifyAuth,
-  resumePlayback,
-  pausePlayback,
-  getCurrentlyPlaying,
-  SPOTIFY_CLIENT_ID,
-} from './spotify.js';
+import { store, save, DEMO } from './store.js';
+import { pressMute, cleanIp, browserProblem } from './roku.js';
+import * as spotify from './spotify.js';
 
-import {
-  getRokuIp,
-  setRokuIp,
-  mute,
-  unmute,
-  pingRoku,
-} from './roku.js';
+const $ = id => document.getElementById(id);
+const show = (id, on) => { $(id).hidden = !on; };
+const say = (id, text) => { $(id).textContent = text || ''; show(id, !!text); };
+const usesSpotify = () => store.music === 'spotify' && spotify.connected();
 
-// ── App state ─────────────────────────────────────────────────────────
-const state = {
-  screen: 'setup',          // 'setup' | 'idle' | 'break'
-  preset: 5,                // minutes (0 = manual)
-  breakStart: null,         // Date
-  addedMinutes: 0,
-  nowPlaying: null,
-  pollInterval: null,
-  timerInterval: null,
-  rokuStatus: null,         // null | 'ok' | 'error'
-  rokuStatusMsg: '',
-};
+let busy = false;     // a mute press is on its way; ignore more taps
+let ticker, poller;
+let wakeLock = null;
 
-// ── Router ────────────────────────────────────────────────────────────
-function navigate(screen) {
-  state.screen = screen;
-  render();
-}
+// ── Break ───────────────────────────────────────────────────────────
+// store.brk is { start, end } while the TV should be muted; end is null when
+// the person chose "When I tap". It is saved, so a reload keeps the break.
 
-// ── Render dispatcher ─────────────────────────────────────────────────
-function render() {
-  const app = document.getElementById('app');
-  clearIntervals();
-
-  switch (state.screen) {
-    case 'setup': app.innerHTML = renderSetup(); bindSetup(); break;
-    case 'idle':  app.innerHTML = renderIdle();  bindIdle();  break;
-    case 'break': app.innerHTML = renderBreak(); bindBreak(); break;
-  }
-}
-
-function clearIntervals() {
-  clearInterval(state.pollInterval);
-  clearInterval(state.timerInterval);
-  state.pollInterval = null;
-  state.timerInterval = null;
-}
-
-// ── Helpers ────────────────────────────────────────────────────────────
-function formatTime(seconds) {
-  const m = Math.floor(Math.abs(seconds) / 60).toString().padStart(2, '0');
-  const s = (Math.abs(seconds) % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
-
-function elapsedSeconds() {
-  if (!state.breakStart) return 0;
-  return Math.floor((Date.now() - state.breakStart) / 1000);
-}
-
-function remainingSeconds() {
-  if (state.preset === 0) return null; // manual mode
-  const total = (state.preset * 60) + (state.addedMinutes * 60);
-  return Math.max(0, total - elapsedSeconds());
-}
-
-function showError(id, msg) {
-  const el = document.getElementById(id);
-  if (el) { el.textContent = msg; el.style.display = 'block'; }
-}
-
-function hideError(id) {
-  const el = document.getElementById(id);
-  if (el) el.style.display = 'none';
-}
-
-// ── SETUP SCREEN ──────────────────────────────────────────────────────
-function renderSetup() {
-  const rokuIp = getRokuIp();
-  const spotifyOk = isSpotifyConnected();
-
-  const rokuStatusHtml = state.rokuStatus === 'ok'
-    ? `<div class="status-row"><div class="dot dot-ok"></div><span>Roku reachable</span></div>`
-    : state.rokuStatus === 'error'
-    ? `<div class="status-row"><div class="dot dot-err"></div><span>${state.rokuStatusMsg}</span></div>`
-    : '';
-
-  const spotifyStatusHtml = spotifyOk
-    ? `<div class="status-row"><div class="dot dot-ok"></div><span>Spotify connected</span></div>`
-    : '';
-
-  const canContinue = rokuIp && spotifyOk;
-
-  return `
-    <div class="screen">
-      <div class="header">
-        <span class="app-name">Standby</span>
-      </div>
-
-      <div>
-        <h1>Setup</h1>
-        <p class="helper" style="margin-top:6px">Two steps: enter your Roku's IP address, then connect Spotify.</p>
-      </div>
-
-      ${window.location.protocol === 'https:'
-        ? `<div class="alert alert-warn">
-            <strong>Chrome step required for Roku:</strong> This page is served over HTTPS, but Roku uses plain HTTP.
-            Click the <strong>lock icon</strong> in Chrome's address bar → <strong>Site settings</strong> →
-            set <strong>Insecure content</strong> to <strong>Allow</strong>, then reload.
-           </div>`
-        : ''
-      }
-
-      <div class="card">
-        <div>
-          <label>Step 1 — Roku IP Address</label>
-          <div style="display:flex;gap:8px">
-            <input type="text" id="roku-ip-input"
-              placeholder="192.168.1.x"
-              value="${rokuIp}"
-            />
-            <button class="btn-secondary btn-sm" id="test-roku-btn" style="white-space:nowrap">Test</button>
-          </div>
-          <p class="helper" style="margin-top:6px">
-            Find it on your Roku: Settings → Network → About → IP address
-          </p>
-        </div>
-        ${rokuStatusHtml}
-      </div>
-
-      <div class="card">
-        <label>Step 2 — Spotify</label>
-        ${spotifyStatusHtml}
-        ${spotifyOk
-          ? `<button class="btn-secondary" id="disconnect-spotify-btn">Disconnect Spotify</button>`
-          : `<button class="spotify-btn" id="connect-spotify-btn">
-               <svg class="spotify-logo" viewBox="0 0 24 24" fill="currentColor">
-                 <path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/>
-               </svg>
-               Connect Spotify
-             </button>`
-        }
-      </div>
-
-      <div id="setup-error" class="alert" style="display:none"></div>
-
-      ${canContinue
-        ? `<button class="btn-primary" id="go-btn">Go to Main Screen →</button>`
-        : `<button class="btn-primary" disabled>Complete steps above to continue</button>`
-      }
-    </div>
-  `;
-}
-
-function bindSetup() {
-  // Save Roku IP on input
-  const ipInput = document.getElementById('roku-ip-input');
-  ipInput?.addEventListener('input', () => {
-    setRokuIp(ipInput.value);
-    // Reset status on change
-    state.rokuStatus = null;
-  });
-
-  // Test Roku connectivity
-  document.getElementById('test-roku-btn')?.addEventListener('click', async () => {
-    const ip = ipInput?.value.trim();
-    if (!ip) { showError('setup-error', 'Enter a Roku IP first.'); return; }
-    hideError('setup-error');
-    setRokuIp(ip);
-
-    const btn = document.getElementById('test-roku-btn');
-    btn.textContent = 'Testing…';
-    btn.disabled = true;
-
-    try {
-      await pingRoku(ip);
-      state.rokuStatus = 'ok';
-      state.rokuStatusMsg = '';
-    } catch (err) {
-      state.rokuStatus = 'error';
-      state.rokuStatusMsg = err.message;
-    }
-    render();
-  });
-
-  // Spotify connect
-  document.getElementById('connect-spotify-btn')?.addEventListener('click', async () => {
-    hideError('setup-error');
-    try {
-      await startSpotifyAuth(SPOTIFY_CLIENT_ID);
-    } catch (err) {
-      showError('setup-error', err.message);
-    }
-  });
-
-  // Spotify disconnect
-  document.getElementById('disconnect-spotify-btn')?.addEventListener('click', () => {
-    clearSpotifyAuth();
-    render();
-  });
-
-  // Go button
-  document.getElementById('go-btn')?.addEventListener('click', () => {
-    navigate('idle');
-  });
-}
-
-// ── IDLE SCREEN ───────────────────────────────────────────────────────
-function renderIdle() {
-  const presets = [
-    { label: '2 min', value: 2 },
-    { label: '5 min', value: 5 },
-    { label: 'Manual', value: 0 },
-  ];
-
-  return `
-    <div class="screen">
-      <div class="header">
-        <span class="app-name">Standby</span>
-        <div class="header-actions">
-          <button class="text-btn" id="setup-link">Setup</button>
-        </div>
-      </div>
-
-      <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:24px">
-        <div class="text-center">
-          <h2>Ready</h2>
-          <p class="helper" style="margin-top:4px">Tap to mute TV + start Spotify</p>
-        </div>
-
-        <button class="mute-btn" id="start-break-btn">
-          🎵 Mute Break
-        </button>
-
-        <div>
-          <label>Timer preset</label>
-          <div class="preset-row">
-            ${presets.map(p => `
-              <button class="preset-btn ${state.preset === p.value ? 'active' : ''}"
-                data-preset="${p.value}">
-                ${p.label}
-              </button>
-            `).join('')}
-          </div>
-        </div>
-      </div>
-
-      <div id="idle-error" class="alert" style="display:none"></div>
-
-      <div style="display:flex;gap:8px;margin-top:auto">
-        <div class="status-row" style="flex:1">
-          <div class="dot ${getRokuIp() ? 'dot-ok' : 'dot-off'}"></div>
-          <span class="helper">Roku: ${getRokuIp() || 'not set'}</span>
-        </div>
-        <div class="status-row">
-          <div class="dot ${isSpotifyConnected() ? 'dot-ok' : 'dot-off'}"></div>
-          <span class="helper">Spotify</span>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function bindIdle() {
-  document.getElementById('setup-link')?.addEventListener('click', () => navigate('setup'));
-
-  // Preset buttons
-  document.querySelectorAll('.preset-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.preset = Number(btn.dataset.preset);
-      document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-    });
-  });
-
-  document.getElementById('start-break-btn')?.addEventListener('click', async () => {
-    const btn = document.getElementById('start-break-btn');
-    btn.disabled = true;
-    btn.textContent = 'Starting…';
-    hideError('idle-error');
-
-    const [rokuResult, spotifyResult] = await Promise.allSettled([
-      mute(),
-      resumePlayback(),
-    ]);
-
-    const errors = [];
-
-    if (rokuResult.status === 'rejected') {
-      errors.push(rokuResult.reason?.message || 'Roku command failed');
-    }
-
-    if (spotifyResult.status === 'rejected') {
-      const err = spotifyResult.reason;
-      if (err?.reason === 'PLAYER_COMMAND_FAILED_NO_ACTIVE_DEVICE' || err?.status === 404) {
-        errors.push('No active Spotify device found — open Spotify on any device first.');
-      } else {
-        errors.push(`Spotify: ${err?.message || 'playback failed'}`);
-      }
-    }
-
-    if (errors.length) {
-      showError('idle-error', errors.join('\n\n'));
-      btn.disabled = false;
-      btn.textContent = '🎵 Mute Break';
-      return;
-    }
-
-    state.breakStart = new Date();
-    state.addedMinutes = 0;
-    navigate('break');
-  });
-}
-
-// ── BREAK SCREEN ──────────────────────────────────────────────────────
-function renderBreak() {
-  const rem = remainingSeconds();
-  const timeDisplay = rem === null
-    ? formatTime(elapsedSeconds())
-    : formatTime(rem);
-
-  const timerLabel = rem === null
-    ? 'elapsed'
-    : rem === 0 ? 'break over!' : 'remaining';
-
-  return `
-    <div class="screen">
-      <div class="header">
-        <span class="app-name">Standby</span>
-        <span class="helper">Break in progress</span>
-      </div>
-
-      <div class="countdown">
-        <div class="countdown-time" id="countdown-display">${timeDisplay}</div>
-        <div class="countdown-label" id="countdown-label">${timerLabel}</div>
-      </div>
-
-      <div class="quick-actions">
-        ${state.preset !== 0
-          ? `<button class="btn-icon" id="add-min-btn">+1 min</button>`
-          : ''
-        }
-        <button class="btn-danger" id="restore-now-btn">Restore TV Now</button>
-      </div>
-
-      <div id="break-error" class="alert" style="display:none"></div>
-
-      <div id="now-playing-bar" class="now-playing">
-        <div class="now-playing-info">
-          <div class="now-playing-track" style="color:var(--text-muted)">Loading…</div>
-          <div class="now-playing-artist"></div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function bindBreak() {
-  // Countdown timer
-  updateCountdown();
-  state.timerInterval = setInterval(() => {
-    updateCountdown();
-    // Auto-restore when timer hits zero
-    const rem = remainingSeconds();
-    if (rem !== null && rem <= 0) {
-      clearInterval(state.timerInterval);
-      restoreTV();
-    }
-  }, 1000);
-
-  // Poll now-playing
-  pollNowPlaying();
-  state.pollInterval = setInterval(pollNowPlaying, 5000);
-
-  // +1 min
-  document.getElementById('add-min-btn')?.addEventListener('click', () => {
-    state.addedMinutes += 1;
-  });
-
-  // Restore now
-  document.getElementById('restore-now-btn')?.addEventListener('click', () => {
-    clearIntervals();
-    restoreTV();
-  });
-}
-
-function updateCountdown() {
-  const rem = remainingSeconds();
-  const display = document.getElementById('countdown-display');
-  const label   = document.getElementById('countdown-label');
-  if (!display) return;
-
-  if (rem === null) {
-    display.textContent = formatTime(elapsedSeconds());
-    if (label) label.textContent = 'elapsed';
-  } else {
-    display.textContent = formatTime(rem);
-    if (label) label.textContent = rem === 0 ? 'break over!' : 'remaining';
-  }
-}
-
-async function pollNowPlaying() {
-  const bar = document.getElementById('now-playing-bar');
-  if (!bar) return;
-
+async function startBreak() {
+  if (busy) return;
+  busy = true; draw(); clearNotice();
+  const brk = { start: Date.now(), end: null };
+  if (store.length) brk.end = brk.start + store.length * 60000;
   try {
-    const data = await getCurrentlyPlaying();
-    const item = data?.item;
-
-    if (!item) {
-      bar.innerHTML = `
-        <div class="now-playing-info">
-          <div class="now-playing-track" style="color:var(--text-muted)">Nothing playing</div>
-        </div>`;
-      return;
-    }
-
-    const art = item.album?.images?.[2]?.url || item.album?.images?.[0]?.url;
-    const track = item.name || 'Unknown track';
-    const artists = item.artists?.map(a => a.name).join(', ') || '';
-
-    bar.innerHTML = `
-      ${art ? `<img class="now-playing-art" src="${art}" alt="Album art" />` : ''}
-      <div class="now-playing-info">
-        <div class="now-playing-track">${escapeHtml(track)}</div>
-        <div class="now-playing-artist">${escapeHtml(artists)}</div>
-      </div>`;
-  } catch (err) {
-    // Silently ignore polling errors (token refresh may handle it next round)
-    console.warn('Now-playing poll failed:', err.message);
-  }
-}
-
-async function restoreTV() {
-  const restoreBtn = document.getElementById('restore-now-btn');
-  if (restoreBtn) { restoreBtn.disabled = true; restoreBtn.textContent = 'Restoring…'; }
-  hideError('break-error');
-
-  const [rokuResult, spotifyResult] = await Promise.allSettled([
-    unmute(),
-    pausePlayback(),
-  ]);
-
-  const errors = [];
-  if (rokuResult.status === 'rejected')   errors.push(`Roku: ${rokuResult.reason?.message}`);
-  if (spotifyResult.status === 'rejected') errors.push(`Spotify: ${spotifyResult.reason?.message}`);
-
-  if (errors.length) {
-    // Show errors but still navigate back so user isn't stuck
-    console.warn('Restore errors:', errors);
-  }
-
-  navigate('idle');
-}
-
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-// ── OAuth callback handler ────────────────────────────────────────────
-async function handleOAuthCallback() {
-  const params = new URLSearchParams(window.location.search);
-  const code  = params.get('code');
-  const state = params.get('state');
-  const error = params.get('error');
-
-  if (error) {
-    // User denied or something went wrong
-    window.history.replaceState({}, '', window.location.pathname);
+    await pressMute(store.ip);
+  } catch (e) {
+    busy = false; draw();
+    notice(e.message, [['Check TV settings', openSetup]]);
     return;
   }
+  busy = false;
+  save({ brk });
+  enterBreak();
+  if (usesSpotify()) startMusic(brk);
+}
 
-  if (code && state === 'standby') {
-    // Clean up URL
-    window.history.replaceState({}, '', window.location.pathname);
-    try {
-      await handleSpotifyCallback(code);
-    } catch (err) {
-      console.error('OAuth callback error:', err);
+async function startMusic(brk) {
+  clearNotice();
+  try {
+    const { volume } = await spotify.play();
+    if (store.brk?.start !== brk.start) { await spotify.pause(); return; } // break ended meanwhile
+    show('volume-row', volume != null);
+    if (volume != null) $('volume').value = volume;
+    refreshSong();
+  } catch (e) {
+    if (store.brk?.start === brk.start) {
+      notice(`The TV is muted, but there's no music. ${e.message}`, [['Try the music again', () => startMusic(brk)]]);
     }
   }
 }
 
-// ── Boot ──────────────────────────────────────────────────────────────
-(async () => {
-  await handleOAuthCallback();
-
-  // Decide starting screen
-  if (getRokuIp() && isSpotifyConnected()) {
-    state.screen = 'idle';
-  } else {
-    state.screen = 'setup';
+async function endBreak() {
+  if (busy || !store.brk) return;
+  busy = true; draw(); clearNotice();
+  const music = usesSpotify() ? spotify.pause().catch(e => e) : null;
+  try {
+    await pressMute(store.ip);
+  } catch (e) {
+    busy = false;
+    // Stop the countdown so it doesn't keep pressing a toggle on its own.
+    save({ brk: { ...store.brk, late: true } });
+    draw();
+    notice(`${e.message} Is the TV still muted?`, [
+      ["It's muted, try again", endBreak], ['It has sound', leaveBreak]]);
+    return;
   }
+  busy = false;
+  leaveBreak();
+  const problem = await music;
+  if (problem instanceof Error) notice(`The TV is back, but the music may still be playing. ${problem.message}`);
+}
 
-  render();
+function enterBreak() {
+  clearInterval(ticker); clearInterval(poller);
+  ticker = setInterval(tick, 250);
+  if (usesSpotify()) { poller = setInterval(refreshSong, 10000); refreshSong(); }
+  keepAwake();
+  draw();
+}
+
+function leaveBreak() {
+  clearInterval(ticker); clearInterval(poller);
+  wakeLock?.release().catch(() => {}); wakeLock = null;
+  save({ brk: null });
+  show('playing', false); show('volume-row', false);
+  clearNotice(); draw();
+}
+
+function tick() {
+  const b = store.brk;
+  if (!b || busy) return;
+  if (b.end && !b.late && Date.now() >= b.end) {
+    // If the device was asleep past the end, the TV may already have been
+    // unmuted with the remote. Pressing a toggle blind could mute it again.
+    if (Date.now() - b.end > 15000) {
+      save({ brk: { ...b, late: true } });
+      askLate();
+    } else { endBreak(); return; }
+  }
+  drawClock();
+}
+
+function askLate() {
+  notice('The break ended while Standby was asleep. Is the TV still muted?', [
+    ['Yes, bring it back', endBreak],
+    ['No, it has sound', () => { if (usesSpotify()) spotify.pause().catch(() => {}); leaveBreak(); }]]);
+}
+
+async function flipMute() {
+  if (busy) return;
+  busy = true; draw();
+  try { await pressMute(store.ip); clearNotice(); }
+  catch (e) { notice(e.message); }
+  busy = false; draw();
+}
+
+async function refreshSong() {
+  if (!store.brk || document.hidden) return;
+  try {
+    const song = await spotify.nowPlaying();
+    if (!store.brk) return;
+    show('playing', !!song);
+    if (!song) return;
+    $('track').textContent = song.track;
+    $('artist').textContent = song.artist;
+    show('art', !!song.art);
+    if (song.art && $('art').src !== song.art) $('art').src = song.art;
+  } catch { /* the next poll tries again */ }
+}
+
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch { /* unsupported */ }
+  if (!store.brk) { wakeLock?.release().catch(() => {}); wakeLock = null; }
+}
+
+// ── Remote screen ───────────────────────────────────────────────────
+function draw() {
+  const on = !!store.brk;
+  document.body.classList.toggle('on-break', on);
+  $('tv').setAttribute('aria-busy', busy);
+  $('action').textContent = on ? (busy ? 'Bringing it back' : 'Bring back the TV')
+                               : (busy ? 'Muting' : 'Mute the TV');
+  show('clock', on); show('lengths', !on); show('during', on);
+  show('add-minute', on && !!store.brk.end && !store.brk.late);
+  show('open-setup', !on);
+  $('flip').textContent = on ? 'TV still has sound?' : 'TV still muted?';
+  if (on) drawClock();
+}
+
+const bars = [...document.querySelectorAll('.bars i')];
+function drawClock() {
+  const b = store.brk;
+  if (!b) return;
+  const left = b.end ? Math.max(0, b.end - Date.now()) : Date.now() - b.start;
+  const s = b.end ? Math.ceil(left / 1000) : Math.floor(left / 1000);
+  $('clock').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  // The seven bars empty from right to left as the break runs out.
+  const full = b.end ? left / (b.end - b.start) * bars.length : bars.length;
+  bars.forEach((bar, i) => { bar.style.transform = `scaleY(${Math.min(1, Math.max(0, full - i))})`; });
+}
+
+function notice(text, actions = []) {
+  say('notice', text);
+  $('notice-actions').replaceChildren(...actions.map(([label, run]) => {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'secondary'; btn.textContent = label;
+    btn.onclick = run;
+    return btn;
+  }));
+  show('notice-actions', actions.length > 0);
+}
+const clearNotice = () => notice('');
+
+$('tv').onclick = () => {
+  if (!store.brk) startBreak();
+  else if (Date.now() - store.brk.start > 600) endBreak(); // ignore an accidental double tap
+};
+$('flip').onclick = flipMute;
+$('open-setup').onclick = () => openSetup();
+$('add-minute').onclick = () => {
+  if (busy || !store.brk?.end) return;
+  save({ brk: { ...store.brk, end: store.brk.end + 60000 } }); drawClock();
+};
+document.querySelectorAll('[name=length]').forEach(r => {
+  r.checked = Number(r.value) === store.length;
+  r.onchange = () => save({ length: Number(r.value) });
+});
+let volumeTimer;
+$('volume').oninput = e => {
+  clearTimeout(volumeTimer);
+  volumeTimer = setTimeout(() => spotify.setVolume(e.target.value).catch(err => notice(err.message)), 250);
+};
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && store.brk) { tick(); if (store.brk) keepAwake(); if (usesSpotify()) refreshSong(); }
+});
+
+// ── Setup screen ────────────────────────────────────────────────────
+function openSetup() {
+  clearNotice();
+  show('view-remote', false); show('view-setup', true); show('open-setup', false);
+  $('ip').value = store.ip;
+  say('browser-warning', browserProblem());
+  show('tv-question', false); show('tv-help', false); say('tv-error', '');
+  drawSetup();
+  if (usesSpotify()) loadPlaylists();
+  scrollTo(0, 0);
+}
+
+function openRemote() {
+  show('view-setup', false); show('view-remote', true);
+  draw();
+  scrollTo(0, 0);
+}
+
+function drawSetup() {
+  show('tv-ok', store.tvReady);
+  document.querySelectorAll('[name=music]').forEach(r => { r.checked = r.value === store.music; });
+  show('spotify-box', store.music === 'spotify');
+  show('spotify-connect', !spotify.connected());
+  show('spotify-on', spotify.connected());
+  const need = !store.tvReady ? 'Test the TV first.' :
+    !store.music ? 'Choose your music first.' :
+    store.music === 'spotify' && !spotify.connected() ? 'Connect Spotify, or choose to play your own.' : '';
+  $('finish').disabled = !!need;
+  $('finish-hint').textContent = need;
+  show('try-demo', !DEMO);
+}
+
+$('ip').oninput = () => {
+  if (cleanIp($('ip').value) !== store.ip) save({ tvReady: false });
+  show('tv-question', false); drawSetup();
+};
+
+$('tv-form').onsubmit = async e => {
+  e.preventDefault();
+  if (busy) return;
+  const ip = cleanIp($('ip').value);
+  say('tv-error', ''); show('tv-help', false); show('tv-question', false);
+  if (!ip) {
+    say('tv-error', 'That is not a home network address. It should be four numbers with dots, like 192.168.1.25.');
+    return;
+  }
+  $('ip').value = ip;
+  save({ ip, tvReady: false }); drawSetup();
+  busy = true; $('test').disabled = true; $('test').textContent = 'Testing';
+  try {
+    await pressMute(ip, { patient: true });
+    show('tv-question', true); $('heard-yes').focus();
+  } catch (err) {
+    say('tv-error', err.message); show('tv-help', true);
+  }
+  busy = false; $('test').disabled = false; $('test').textContent = 'Test mute';
+};
+
+$('heard-yes').onclick = async () => {
+  if (busy) return;
+  busy = true;
+  show('tv-question', false);
+  save({ tvReady: true }); drawSetup();
+  try { await pressMute(store.ip); } // put the sound back
+  catch { say('tv-error', "The TV is connected, but the sound didn't come back. Unmute it with your remote."); }
+  busy = false;
+};
+$('heard-no').onclick = () => { show('tv-question', false); show('tv-help', true); };
+
+document.querySelectorAll('[name=music]').forEach(r => {
+  r.onchange = () => { save({ music: r.value }); drawSetup(); if (usesSpotify()) loadPlaylists(); };
+});
+$('spotify-connect').onclick = () => {
+  say('spotify-error', '');
+  spotify.connect().catch(() => say('spotify-error', "Couldn't open Spotify sign-in. Reload and try again."));
+};
+$('spotify-off').onclick = () => { spotify.disconnect(); drawSetup(); };
+
+async function loadPlaylists() {
+  const list = $('playlist');
+  const fill = items => {
+    list.replaceChildren(new Option('Whatever I played last', ''), ...items.map(p => new Option(p.name, p.uri)));
+    list.value = store.playlist;
+  };
+  const saved = store.playlist ? [{ name: store.playlistName, uri: store.playlist }] : [];
+  fill(saved);
+  try {
+    const found = await spotify.playlists();
+    fill([...saved.filter(s => !found.some(p => p.uri === s.uri)), ...found]);
+    say('spotify-error', '');
+  } catch (e) { say('spotify-error', e.message); drawSetup(); }
+}
+$('playlist').onchange = e => save({ playlist: e.target.value, playlistName: e.target.selectedOptions[0].text });
+$('finish').onclick = openRemote;
+$('try-demo').onclick = () => { location.search = '?demo'; };
+
+// ── Start ───────────────────────────────────────────────────────────
+(async () => {
+  show('demo-note', DEMO);
+  let authError = '', cameBack = false;
+  try { cameBack = await spotify.finishConnect(); } catch (e) { authError = e.message; }
+  const ready = store.tvReady && (store.music === 'own' || usesSpotify());
+  if (store.brk) {
+    openRemote(); enterBreak();
+    if (store.brk.late) askLate(); else tick();
+  } else if (ready && !cameBack && !authError) openRemote();
+  else { openSetup(); if (authError) say('spotify-error', authError); }
 })();

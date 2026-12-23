@@ -1,66 +1,31 @@
 # Standby
 
-A web app that simultaneously mutes your Roku TV and starts Spotify when you need a quick break.
+Mute your Roku TV for the ads, play your own music, and bring the TV back with one tap.
 
-## How it works
+Standby never detects or skips ads. You decide when to tap.
 
-1. **Mute Break** — mutes the Roku via ECP + resumes Spotify playback
-2. **Restore TV** — unmutes the Roku + pauses Spotify
-3. Countdown timer with presets (2 min, 5 min, Manual)
-4. Live now-playing bar polls Spotify every 5 seconds
+## Using it
 
-## Setup
+1. Open Standby in Chrome or Edge on a computer or Android phone, on the same Wi-Fi as the TV.
+2. Enter the Roku's IP address (on the TV: Settings, Network, About) and tap **Test mute**. If the browser asks to reach devices on your local network, choose **Allow**.
+3. Choose **Start Spotify for me** or **I'll play my own**.
 
-### 1. Roku IP
+Add `?demo` to the address to try it without a TV.
 
-Find it on your Roku: **Settings → Network → About → IP address**
+## Good to know
 
-### 2. Spotify
-
-Click **Connect Spotify** on the setup screen. The Spotify Client ID is already baked in — no developer account needed.
-
-### 3. Serve the app
-
-The app uses ES modules so it needs an HTTP server (not `file://`).
-
-```bash
-# Option 1: Python
-python3 -m http.server 5173
-
-# Option 2: Node
-npx serve . -p 5173
-
-# Option 3: Vite
-npx vite
-```
-
-Open `http://localhost:5173` and complete the setup screen.
-
-## CORS note
-
-Roku ECP is HTTP on your local network. Modern browsers may block cross-origin
-requests to local IPs. If you get CORS errors:
-
-- Try using `http://` (not `https://`) to serve the app — mixed-content rules don't apply
-- On Chrome: launch with `--disable-web-security` flag for local testing only
-- Or run a tiny local proxy (see below)
-
-### Quick CORS proxy (optional)
-
-```bash
-# Install cors-anywhere
-npm install -g local-cors-proxy
-lcp --proxyUrl http://YOUR_ROKU_IP:8060 --port 8010
-```
-
-Then change the Roku IP in setup to `localhost:8010` and update `roku.js` to skip the port.
+- **iPhone and iPad:** their browsers don't let a secure website talk to a TV on the home network, so Standby can't mute from there.
+- **Spotify:** the app is on Spotify's Personal tier. The owner needs Premium, and up to five other people can be added under User Management in the Spotify developer dashboard. Playing your own music has no such limit.
+- **Mute is a toggle:** Roku doesn't report whether the TV is muted. If Standby and the TV get out of step (for example, someone used the remote), the small link under the main button presses mute once to line them up.
 
 ## Files
 
-```
-index.html   — HTML shell
-styles.css   — Dark theme styles
-app.js       — App logic, screen routing, UI binding
-spotify.js   — Spotify PKCE OAuth + API calls (Client ID hardcoded)
-roku.js      — Roku ECP keypress commands
-```
+| File | What it does |
+| --- | --- |
+| `index.html`, `styles.css` | The two screens |
+| `app.js` | The break, the timer and setup |
+| `roku.js` | Sends the mute press to the TV |
+| `spotify.js` | Spotify sign-in and playback |
+| `store.js` | What Standby remembers in the browser |
+
+There is no build step. GitHub Pages serves these files as they are. To run it locally: `python3 -m http.server 5173`.

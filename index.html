@@ -1,13 +1,118 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Standby</title>
-  <link rel="stylesheet" href="styles.css" />
+  <meta name="description" content="Mute your Roku TV for the ads, play your own music, and bring the TV back with one tap.">
+  <meta name="theme-color" content="#1c2a4a">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div id="app"></div>
+  <main>
+    <header>
+      <span class="wordmark">Standby</span>
+      <button class="quiet" id="open-setup" type="button">Settings</button>
+    </header>
+    <p class="demo-note" id="demo-note" hidden>Demo mode. No TV or music is being controlled.</p>
+
+    <!-- Remote -->
+    <section id="view-remote" hidden>
+      <button id="tv" class="tv" type="button">
+        <span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="plate">
+          <span class="clock" id="clock" hidden></span>
+          <span class="action" id="action">Mute the TV</span>
+        </span>
+      </button>
+
+      <p class="notice" id="notice" role="alert" hidden></p>
+      <div class="row" id="notice-actions" hidden></div>
+
+      <fieldset id="lengths" class="lengths">
+        <legend>Bring it back after</legend>
+        <label><input type="radio" name="length" value="2"><span>2 min</span></label>
+        <label><input type="radio" name="length" value="3"><span>3 min</span></label>
+        <label><input type="radio" name="length" value="5"><span>5 min</span></label>
+        <label><input type="radio" name="length" value="0"><span>When I tap</span></label>
+      </fieldset>
+
+      <div id="during" hidden>
+        <button class="secondary wide" id="add-minute" type="button">Add a minute</button>
+        <div class="playing" id="playing" hidden>
+          <img id="art" alt="" hidden>
+          <div><strong id="track"></strong><span id="artist"></span></div>
+        </div>
+        <label class="volume" id="volume-row" hidden>Music volume
+          <input type="range" id="volume" min="0" max="100" step="5">
+        </label>
+      </div>
+
+      <button class="quiet flip" id="flip" type="button">TV still muted?</button>
+    </section>
+
+    <!-- Setup -->
+    <section id="view-setup" hidden>
+      <h1>Set up Standby</h1>
+      <p class="notice" id="browser-warning" hidden></p>
+
+      <div class="step">
+        <h2>Your TV</h2>
+        <form id="tv-form">
+          <label for="ip">Roku IP address</label>
+          <p class="hint" id="ip-hint">On the TV, open Settings, then Network, then About. It looks like 192.168.1.25.</p>
+          <div class="row">
+            <input id="ip" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.1.25" aria-describedby="ip-hint">
+            <button class="primary" id="test" type="submit">Test mute</button>
+          </div>
+        </form>
+        <p class="hint">If the browser asks to connect to devices on your local network, choose Allow.</p>
+        <p class="notice" id="tv-error" role="alert" hidden></p>
+        <div id="tv-question" hidden>
+          <p class="ask" role="status">Did the TV go quiet?</p>
+          <div class="row">
+            <button class="primary" id="heard-yes" type="button">Yes, it's muted</button>
+            <button class="secondary" id="heard-no" type="button">No, nothing changed</button>
+          </div>
+        </div>
+        <p class="done" id="tv-ok" role="status" hidden>TV connected</p>
+        <div id="tv-help" class="help" hidden>
+          <p>Check these on the TV and this device:</p>
+          <ul>
+            <li>This device is on the same Wi-Fi as the TV, with any VPN turned off.</li>
+            <li>The IP address still matches. It can change when your router restarts.</li>
+            <li>On the TV: Settings, System, Advanced system settings, Control by mobile apps, Network access. Choose Default or Enabled, not Disabled.</li>
+            <li>The sound comes from the Roku TV or its own speakers. A Roku stick may not be able to mute every TV.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="step">
+        <h2>Your music</h2>
+        <label class="choice"><input type="radio" name="music" value="spotify">
+          <span><strong>Start Spotify for me</strong><small>Needs Spotify Premium and an invite to Standby.</small></span></label>
+        <label class="choice"><input type="radio" name="music" value="own">
+          <span><strong>I'll play my own</strong><small>Standby only mutes the TV. Works with any music app.</small></span></label>
+
+        <div id="spotify-box" hidden>
+          <button class="primary wide" id="spotify-connect" type="button">Connect Spotify</button>
+          <div id="spotify-on" hidden>
+            <p class="done">Spotify connected</p>
+            <label for="playlist">Play during breaks</label>
+            <select id="playlist"><option value="">Whatever I played last</option></select>
+            <button class="quiet" id="spotify-off" type="button">Disconnect Spotify</button>
+          </div>
+          <p class="notice" id="spotify-error" role="alert" hidden></p>
+        </div>
+      </div>
+
+      <button class="primary wide" id="finish" type="button">Done</button>
+      <p class="hint" id="finish-hint"></p>
+      <button class="quiet" id="try-demo" type="button">Try the demo without a TV</button>
+    </section>
+  </main>
   <script type="module" src="app.js"></script>
 </body>
 </html>
