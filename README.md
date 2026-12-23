@@ -12,10 +12,21 @@ Standby never detects or skips ads. You decide when to tap.
 
 Add `?demo` to the address to try it without a TV.
 
+## Adding someone (owner only)
+
+Standby is a free, personal project for the owner and up to five other people.
+
+1. Ask for the name and email on their Spotify account. They need Spotify Premium.
+2. Go to developer.spotify.com/dashboard, open the Standby app, then **Settings**, then **User Management**.
+3. Add their name and email, and save.
+4. Send them the Standby link and the three steps under "Using it".
+
+Anyone who picks **I'll play my own** needs no spot on the list.
+
 ## Good to know
 
 - **iPhone and iPad:** their browsers don't let a secure website talk to a TV on the home network, so Standby can't mute from there.
-- **Spotify:** the app is on Spotify's Personal tier. The owner needs Premium, and up to five other people can be added under User Management in the Spotify developer dashboard. Playing your own music has no such limit.
+- **Spotify:** the owner needs Premium too. Spotify's rules don't allow selling an app that controls its playback, so keep this version free.
 - **Mute is a toggle:** Roku doesn't report whether the TV is muted. If Standby and the TV get out of step (for example, someone used the remote), the small link under the main button presses mute once to line them up.
 
 ## Files

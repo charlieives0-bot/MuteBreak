@@ -74,18 +74,23 @@ async function api(path, method = 'GET', body) {
       headers: { Authorization: `Bearer ${access}`, ...(body && { 'Content-Type': 'application/json' }) },
     });
   } catch { throw new Error("Couldn't reach Spotify. Check your internet connection."); }
-  const data = await res.json().catch(() => null);
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* empty or plain-text reply */ }
   if (res.ok) return data;
+  // Spotify answers every request this way for people not in User Management.
+  const uninvited = res.status === 403 && /not registered|developer dashboard/i.test(text);
   const reason = data?.error?.reason;
   const message =
+    uninvited ? NOT_INVITED :
     reason === 'PREMIUM_REQUIRED' ? 'Spotify only allows this with a Premium account.' :
     res.status === 404 ? NO_DEVICE :
     res.status === 429 ? 'Spotify is getting too many requests. Wait a minute.' :
-    res.status === 403 && path.startsWith('/me/playlists') ? "This Spotify account hasn't been invited to Standby. Ask the owner to add it, or choose to play your own music." :
     "Spotify couldn't do that.";
   throw Object.assign(new Error(message), { status: res.status });
 }
 
+const NOT_INVITED = "This Spotify account isn't on Standby's guest list. Ask Charlie to add the email you use for Spotify, or choose to play your own music.";
 const NO_DEVICE = 'Spotify has nowhere to play. Open the Spotify app and play a song for a second, then try again.';
 const DEMO_SONG = { track: 'Slow Weather', artist: 'The Porch Lights', art: '' };
 

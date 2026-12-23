@@ -167,6 +167,7 @@ function notice(text, actions = []) {
     return btn;
   }));
   show('notice-actions', actions.length > 0);
+  show('flip', !actions.length); // one question at a time
 }
 const clearNotice = () => notice('');
 
